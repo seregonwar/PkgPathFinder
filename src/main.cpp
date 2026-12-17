@@ -17,6 +17,12 @@ int main(int argc, char** argv) {
     pkp::notify_toast("PkgPathFinder: Mono symbols failed (see log)");
     return 1;
   }
+  if (!pkp::mono::wait_for_root_domain(60000)) {
+    pkp::log_line(pkp::LogLevel::Error,
+                  "Mono runtime not initialized in this process");
+    pkp::notify_toast("PkgPathFinder: Mono runtime not ready (see log)");
+    return 1;
+  }
   if (!pkp::mono::initialize_runtime()) {
     pkp::log_line(pkp::LogLevel::Error, "Mono runtime init failed");
     pkp::notify_toast("PkgPathFinder: Mono init failed (see log)");

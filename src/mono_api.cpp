@@ -101,17 +101,17 @@ bool resolve_one(const char* name, Fn* out, bool essential) {
     return false;
   }
 
-  if (g_mono_load_handle > 0) {
-    void* address = nullptr;
-    if (sceKernelDlsym(g_mono_load_handle, name, &address) == 0 && address) {
-      *out = reinterpret_cast<Fn>(address);
-      return true;
-    }
-  }
   if (g_mono_kernel_handle != 0) {
     const intptr_t address =
         kernel_dynlib_dlsym(-1, g_mono_kernel_handle, name);
     if (address > 0) {
+      *out = reinterpret_cast<Fn>(address);
+      return true;
+    }
+  }
+  if (g_mono_load_handle > 0) {
+    void* address = nullptr;
+    if (sceKernelDlsym(g_mono_load_handle, name, &address) == 0 && address) {
       *out = reinterpret_cast<Fn>(address);
       return true;
     }
@@ -182,12 +182,38 @@ bool resolve_symbols() {
   ok &= resolve_one("mono_method_desc_free", &mono_method_desc_free, true);
   if (!ok)
     return false;
-  PKP_LOGI("mono: symbols resolved");
+  PKP_LOGI("mono: symbols resolved (get_root_domain=%p domain_get=%p)",
+           reinterpret_cast<void*>(mono_get_root_domain),
+           reinterpret_cast<void*>(mono_domain_get));
   return true;
 }
 
+bool wait_for_root_domain(int timeout_ms) {
+  const int steps = timeout_ms > 0 ? timeout_ms / 100 : 1;
+  MonoDomain* domain = nullptr;
+  for (int i = 0; i < steps; ++i) {
+    domain = mono_get_root_domain ? mono_get_root_domain() : nullptr;
+    if (!domain && mono_domain_get)
+      domain = mono_domain_get();
+    if (domain) {
+      root_domain = domain;
+      PKP_LOGI("mono: root domain ready %p after %d ms",
+               static_cast<void*>(root_domain), i * 100);
+      return true;
+    }
+    if (i > 0 && (i % 50) == 0)
+      PKP_LOGI("mono: waiting for root domain (%d ms)...", i * 100);
+    ::usleep(100 * 1000);
+  }
+  PKP_LOGE("mono: root domain still null after %d ms", timeout_ms);
+  return false;
+}
+
 bool initialize_runtime() {
-  root_domain = mono_get_root_domain ? mono_get_root_domain() : nullptr;
+  if (!root_domain)
+    root_domain = mono_get_root_domain ? mono_get_root_domain() : nullptr;
+  if (!root_domain && mono_domain_get)
+    root_domain = mono_domain_get();
   if (!root_domain) {
     PKP_LOGE("mono: root domain unavailable");
     return false;

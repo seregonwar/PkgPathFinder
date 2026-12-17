@@ -70,6 +70,7 @@ extern MonoMethodDescFreeFn mono_method_desc_free;
 extern MonoDomain* root_domain;
 
 bool resolve_symbols();
+bool wait_for_root_domain(int timeout_ms);
 bool initialize_runtime();
 MonoImage* legacy_image();
 MonoImage* mscorlib_image();
