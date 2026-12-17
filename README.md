@@ -26,13 +26,13 @@ XML di PS5 Settings (link per le cartelle, bottoni con conferma per i `.pkg`).
   sottocartelle e file `.pkg` (case-insensitive), con dimensione e path.
 - **Scan internal storage for PKG**: ricerca ricorsiva sotto `/data` con limiti
   di sicurezza (profondita' 10, 400 cartelle, 20000 entry, 128 risultati).
-- Selezione di un `.pkg`: conferma nativa, poi tentativo di apertura del flusso
-  di installazione del Package Installer nativo tramite
-  `PkgInstallerUI3.Plugin.SetInstallTarget(string)`.
-- Fallback automatico su `libSceAppInstUtil.sprx`
-  (`sceAppInstUtilInitialize` + `sceAppInstUtilInstallByPackage`) con path di
-  sistema `/data/...` se l'istanza del plugin nativo non e' disponibile o
-  l'invocazione fallisce.
+- Selezione di un `.pkg`: conferma nativa, poi avvio dell'installazione tramite
+  `libSceAppInstUtil.sprx` (`sceAppInstUtilInitialize` +
+  `sceAppInstUtilInstallByPackage`, path `/user/data/...` o `/data/...`, con
+  `content_id` letto dall'header per i PKG PS4).
+- Fallback sul flusso nativo del Package Installer
+  (`PkgInstallerUI3.Plugin.SetInstallTarget(string)`) se la chiamata diretta
+  fallisce.
 - Log su `/user/data/PkgPathFinder.log`.
 
 ## Architettura

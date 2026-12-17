@@ -84,10 +84,12 @@ rischiare di costruire `FileItem` con un path non compatibile con
 3. La scansione/browse avviene in C++ nel processo ShellUI su `/user/data`
    (sandbox view di `/data`), con protezione da symlink, nomi non validi e
    limiti dimensionali.
-4. L'installazione usa prima il flusso nativo
-   (`Plugin.SetInstallTarget(string)` sull'istanza catturata in `GetHandler`);
-   in fallback chiama `libSceAppInstUtil.sprx` con `MetaInfo.uri` in vista
-   sistema `/data/...`.
+4. L'installazione usa prima `libSceAppInstUtil.sprx` in modo diretto
+   (`sceAppInstUtilInitialize` + `sceAppInstUtilInstallByPackage`), provando
+   `/user/data/...` e poi `/data/...`, con `MetaInfo` azzerato incluso il tail
+   e `content_id` letto dall'header per i PKG PS4. In fallback usa il flusso
+   nativo `Plugin.SetInstallTarget(string)` sull'istanza catturata in
+   `GetHandler`.
 
 ## Vista path ShellUI vs sistema
 

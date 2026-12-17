@@ -1,6 +1,7 @@
 #include "hooks.hpp"
 #include "logging.hpp"
 #include "mono_api.hpp"
+#include "version.hpp"
 
 #include <unistd.h>
 
@@ -36,7 +37,8 @@ int main(int argc, char** argv) {
   }
 
   pkp::log_line(pkp::LogLevel::Info, "PkgPathFinder hooks ready");
-  pkp::notify_toast("PkgPathFinder: Package Installer hook ready");
+  pkp::notify_toast("%s v%s - by %s", pkp::kProgramName,
+                    pkp::kProgramVersion, pkp::kProgramAuthor);
 
   // Keep the injected image/thread alive for the lifetime of SceShellUI.
   for (;;)

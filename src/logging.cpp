@@ -50,7 +50,10 @@ struct OrbisNotificationRequest {
   char message[1024];
   char uri[1024];
   char unkstr[1024];
+  char pad_to_c30[3];
 };
+static_assert(sizeof(OrbisNotificationRequest) == 0xC30,
+              "OrbisNotificationRequest ABI size mismatch");
 
 } // namespace
 
@@ -107,12 +110,12 @@ void notify_toast(const char* fmt, ...) {
     return;
 
   OrbisNotificationRequest req {};
-  req.type = -1;
-  req.req_id = -1;
-  req.priority = -1;
-  req.msg_id = -1;
+  req.type = 0;
   req.target_id = -1;
-  req.user_id = -1;
+  req.unk3 = 0;
+  req.use_icon_image_uri = 1;
+  std::strncpy(req.uri, "cxml://psnotification/tex_icon_system",
+               sizeof(req.uri) - 1);
 
   va_list ap;
   va_start(ap, fmt);

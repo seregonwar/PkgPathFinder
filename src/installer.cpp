@@ -7,7 +7,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <fcntl.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 extern "C" int sceKernelLoadStartModule(const char* name, std::size_t argc,
                                         const void* argv, std::uint32_t flags,
@@ -105,15 +107,37 @@ int resolve_appinst_api() {
   g_appinst.install_by_package =
       reinterpret_cast<InstallByPackageFn>(install);
   rc = g_appinst.initialize();
-  if (rc != 0) {
-    PKP_LOGE("installer: sceAppInstUtilInitialize failed 0x%x",
+  // ShellUI may already have initialized AppInstUtil; do not abort on a
+  // non-zero return (typically "already initialized"). The install call below
+  // will report the real error if initialization really failed.
+  if (rc != 0)
+    PKP_LOGW("installer: sceAppInstUtilInitialize returned 0x%x; trying install anyway",
              static_cast<unsigned>(rc));
-    g_appinst.initialize = nullptr;
-    g_appinst.install_by_package = nullptr;
-    return rc;
-  }
   g_appinst.initialized = true;
   return 0;
+}
+
+bool read_pkg_content_id(const std::string& shell_path,
+                         std::string* content_id) {
+  if (!content_id)
+    return false;
+  content_id->clear();
+  const int fd = ::open(shell_path.c_str(), O_RDONLY);
+  if (fd < 0)
+    return false;
+  unsigned char header[0x40 + 36] = {};
+  const ssize_t got = ::read(fd, header, sizeof(header));
+  ::close(fd);
+  if (got != static_cast<ssize_t>(sizeof(header)))
+    return false;
+  // PS5 packages start with \x7fFIH and have no content id in the header;
+  // PS4 packages start with \x7fCNT and carry it at 0x40.
+  if (std::memcmp(header, "\x7f" "FIH", 4) == 0)
+    return false;
+  if (std::memcmp(header, "\x7f" "CNT", 4) != 0)
+    return false;
+  content_id->assign(reinterpret_cast<const char*>(header + 0x40), 36);
+  return true;
 }
 
 } // namespace
@@ -175,11 +199,17 @@ bool try_native_plugin_install(const std::string& install_uri) {
   return true;
 }
 
-bool raw_appinstutil_install(const std::string& install_uri,
-                             const std::string& display_name) {
+bool raw_appinstutil_install_once(const std::string& install_uri,
+                                  const std::string& display_name,
+                                  const std::string& content_id, int* rc_out) {
+  if (rc_out)
+    *rc_out = -1;
   const int init_rc = resolve_appinst_api();
-  if (init_rc != 0)
+  if (init_rc != 0) {
+    if (rc_out)
+      *rc_out = init_rc;
     return false;
+  }
 
   AppInstallPkgInfo pkg_info {};
   PlayGoInfo playgo {};
@@ -187,17 +217,47 @@ bool raw_appinstutil_install(const std::string& install_uri,
   meta.uri = install_uri.c_str();
   meta.ex_uri = "";
   meta.playgo_scenario_id = "";
-  meta.content_id = "";
+  meta.content_id = content_id.c_str();
   meta.content_name = display_name.c_str();
   meta.icon_url = "";
   const int rc = g_appinst.install_by_package(&meta, &pkg_info, &playgo);
   if (rc != 0) {
     PKP_LOGE("installer: sceAppInstUtilInstallByPackage(%s) failed 0x%x",
              install_uri.c_str(), static_cast<unsigned>(rc));
+    if (rc_out)
+      *rc_out = rc;
     return false;
   }
-  PKP_LOGI("installer: AppInstUtil accepted %s", install_uri.c_str());
+  PKP_LOGI("installer: AppInstUtil accepted %s (content_id='%s')",
+           install_uri.c_str(), content_id.c_str());
   return true;
+}
+
+bool raw_appinstutil_install(const std::string& shell_path,
+                             const std::string& system_path,
+                             const std::string& display_name,
+                             int* last_rc) {
+  std::string content_id;
+  if (read_pkg_content_id(shell_path, &content_id))
+    PKP_LOGI("installer: PS4 package content_id=%s", content_id.c_str());
+
+  int rc = 0;
+  if (raw_appinstutil_install_once(shell_path, display_name, content_id, &rc))
+    return true;
+  if (last_rc)
+    *last_rc = rc;
+
+  // Some firmware builds expect the system view of internal storage.
+  if (!system_path.empty() && system_path != shell_path) {
+    PKP_LOGW("installer: retrying AppInstUtil with system path %s",
+             system_path.c_str());
+    if (raw_appinstutil_install_once(system_path, display_name, content_id,
+                                     &rc))
+      return true;
+    if (last_rc)
+      *last_rc = rc;
+  }
+  return false;
 }
 
 bool request_install(const std::string& system_path,
@@ -218,23 +278,29 @@ bool request_install(const std::string& system_path,
     return false;
   }
 
-  // Both the native Package Installer page (SceShellCore's app installer) and
-  // libSceAppInstUtil expect internal-drive packages in the /user/data view.
+  // libSceAppInstUtil expects internal-drive packages in the /user/data view.
   const std::string install_uri = shell_path;
   PKP_LOGI("installer: installing %s (install uri %s, %lld bytes)",
            system_path.c_str(), install_uri.c_str(),
            static_cast<long long>(st.st_size));
 
-  if (try_native_plugin_install(install_uri))
-    return true;
-
-  PKP_LOGW("installer: falling back to raw AppInstUtil call");
-  if (raw_appinstutil_install(install_uri, display_name)) {
+  int raw_rc = 0;
+  if (raw_appinstutil_install(shell_path, system_path, display_name, &raw_rc)) {
+    pkp::log_line(pkp::LogLevel::Info,
+                  "installer: installation request accepted for %s",
+                  display_name.c_str());
     pkp::notify_toast("PkgPathFinder: installation started (%s)",
                       display_name.c_str());
     return true;
   }
-  pkp::notify_toast("PkgPathFinder: install request failed");
+
+  PKP_LOGW("installer: raw AppInstUtil failed (0x%x), trying native plugin",
+           static_cast<unsigned>(raw_rc));
+  if (try_native_plugin_install(install_uri))
+    return true;
+
+  pkp::notify_toast("PkgPathFinder: install failed 0x%x",
+                    static_cast<unsigned>(raw_rc));
   return false;
 }
 
