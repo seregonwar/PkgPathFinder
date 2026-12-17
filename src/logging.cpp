@@ -123,3 +123,14 @@ void notify_toast(const char* fmt, ...) {
 }
 
 } // namespace pkp
+
+extern "C" void pkp_c_log(int level, const char* fmt, ...) {
+  if (!fmt)
+    return;
+  char message[2048];
+  va_list ap;
+  va_start(ap, fmt);
+  std::vsnprintf(message, sizeof(message), fmt, ap);
+  va_end(ap);
+  pkp::log_line(static_cast<pkp::LogLevel>(level), "%s", message);
+}

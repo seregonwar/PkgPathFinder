@@ -45,6 +45,24 @@ Classi `Sce.Vsh.ShellUI.Settings.PkgInstallerUI3.*` nei metadati:
 con `mono_compile_method` (come in OnionHEN), quindi gli hook vengono installati
 sui metodi Mono e non richiedono la ricostruzione della mappa AOT.
 
+## Launcher / iniezione in SceShellUI
+
+Il payload inviato a `elfldr` viene spawnato in un processo `payload.elf`
+basato su SceSpZeroConf (`/system/vsh/app/NPXS40112/eboot.bin`), non dentro
+SceShellUI. Per questo `PkgPathFinder.elf` e' un launcher in due fasi:
+
+- trova `SceShellUI` via `sysctl(KERN_PROC_PROC)` (`ki_comm`/`ki_tdname`);
+- eleva l'authid a `PTRACE_AUTHID (0x4800000000010003)` e allega il processo;
+- carica il modulo `PkgPathFinderShellUI.elf` embedded con ptrace/mmio remoto
+  (`pt.c` + `stager` da OnionHEN libNineS);
+- il loader risolve `R_X86_64_RELATIVE`, `GLOB_DAT`, `JUMP_SLOT` e `64`:
+  per ogni import `STN_UNDEF` calcola il NID (`nid_encode`) e interroga
+  `kernel_dynlib_resolve(pid, handle, nid)` sui moduli caricati in SceShellUI
+  (`libSceLibcInternal.sprx`, `libkernel_sys.sprx`, `libSceNet.sprx`, ecc.).
+
+Il modulo ShellUI (402 KB) viene incluso nel launcher come bytes `.rodata`
+(`.incbin`) e il launcher termina dopo aver creato il thread remoto.
+
 ## Scelta implementativa
 
 Per non dipendere dalla semantica interna di `SearchJob.SearchDir` e non

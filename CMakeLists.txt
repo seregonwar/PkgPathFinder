@@ -1,5 +1,10 @@
 cmake_minimum_required(VERSION 3.20)
 
+# NOTE: on Windows the easiest build is build.ps1, which compiles both
+# PkgPathFinderShellUI.elf and the PkgPathFinder.elf launcher with the
+# embedded ShellUI module. This CMake target builds the ShellUI module only;
+# `build.ps1` also assembles/embeds it for the launcher.
+
 project(PkgPathFinder CXX)
 
 set(CMAKE_CXX_STANDARD 20)
@@ -23,15 +28,15 @@ set(PKP_SOURCES
     third_party/onion_detour/source/trampoline_arena.cpp
 )
 
-add_executable(PkgPathFinder ${PKP_SOURCES})
-set_target_properties(PkgPathFinder PROPERTIES OUTPUT_NAME "PkgPathFinder.elf")
+add_executable(PkgPathFinderShellUI ${PKP_SOURCES})
+set_target_properties(PkgPathFinderShellUI PROPERTIES OUTPUT_NAME "PkgPathFinderShellUI.elf")
 
-target_include_directories(PkgPathFinder PRIVATE
+target_include_directories(PkgPathFinderShellUI PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party/onion_detour/include"
 )
 
-target_compile_options(PkgPathFinder PRIVATE
+target_compile_options(PkgPathFinderShellUI PRIVATE
     -O2
     -fPIC
     -fPIE
@@ -45,5 +50,5 @@ target_compile_options(PkgPathFinder PRIVATE
     -Wno-unused-parameter
 )
 
-target_link_libraries(PkgPathFinder PRIVATE kernel_sys)
-target_link_options(PkgPathFinder PRIVATE -Wl,--gc-sections)
+target_link_libraries(PkgPathFinderShellUI PRIVATE kernel_sys)
+target_link_options(PkgPathFinderShellUI PRIVATE -Wl,--gc-sections)
