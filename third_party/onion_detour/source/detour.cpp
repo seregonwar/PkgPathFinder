@@ -31,6 +31,20 @@ constexpr size_t kMaxX64InstructionLength = 15;
 constexpr size_t kRelocationReadLength =
     HOOK_LENGTH + kMaxX64InstructionLength - 1;
 
+bool existing_absolute_jump_hook(const uint8_t* code, uintptr_t* hook_out) {
+  static constexpr uint8_t kPrefix[] = {0xff, 0x25, 0, 0, 0, 0};
+  if (!code || !hook_out)
+    return false;
+  if (std::memcmp(code, kPrefix, sizeof(kPrefix)) != 0)
+    return false;
+  uint64_t destination = 0;
+  std::memcpy(&destination, code + sizeof(kPrefix), sizeof(destination));
+  if (destination < 0x10000ULL || destination >= 0x0000800000000000ULL)
+    return false;
+  *hook_out = static_cast<uintptr_t>(destination);
+  return true;
+}
+
 struct alignas(16) AtomicPatchBlock {
   uint64_t low;
   uint64_t high;
@@ -116,25 +130,45 @@ bool PrepareDetour(uint64_t address, void* destination, DetourHandle* handle,
     return false;
   }
 
-  onion_x64_relocate_result relocation{};
-  if (!onion_x64_relocate(
-          reinterpret_cast<const uint8_t*>(address), address,
-          reinterpret_cast<uint8_t*>(executable),
-          reinterpret_cast<uintptr_t>(executable), HOOK_LENGTH, stub_length,
-          &relocation)) {
-    if (log_failure)
-      PKP_LOGE("detour: relocation failed at +%zu: %s",
-               relocation.error_offset,
-               onion_x64_relocate_error_string(relocation.error));
-    return false;
+  uintptr_t chained_hook = 0;
+  const uint8_t* target_code =
+      reinterpret_cast<const uint8_t*>(address);
+  const bool chain_existing =
+      existing_absolute_jump_hook(target_code, &chained_hook);
+  if (chain_existing) {
+    // The target is already detoured (for example by a previous injection in
+    // this process). Decoding the overwritten bytes as x86 is wrong; instead
+    // make the new trampoline jump to the previous hook, producing
+    // new hook -> old hook -> original function.
+    uint8_t jump[HOOK_LENGTH] = {0xff, 0x25, 0, 0, 0, 0};
+    const uint64_t destination = chained_hook;
+    std::memcpy(jump + 6, &destination, sizeof(destination));
+    std::memcpy(executable, jump, sizeof(jump));
+    handle->stolen_size = HOOK_LENGTH;
+    handle->emitted_size = HOOK_LENGTH;
+    PKP_LOGI("detour: chaining existing detour at %#llx -> old hook %p",
+             static_cast<unsigned long long>(address),
+             reinterpret_cast<void*>(chained_hook));
+  } else {
+    onion_x64_relocate_result relocation{};
+    if (!onion_x64_relocate(
+            target_code, address, reinterpret_cast<uint8_t*>(executable),
+            reinterpret_cast<uintptr_t>(executable), HOOK_LENGTH, stub_length,
+            &relocation)) {
+      if (log_failure)
+        PKP_LOGE("detour: relocation failed at +%zu: %s",
+                 relocation.error_offset,
+                 onion_x64_relocate_error_string(relocation.error));
+      return false;
+    }
+    handle->stolen_size = relocation.source_size;
+    handle->emitted_size = relocation.trampoline_size;
   }
 
   handle->target = address;
   handle->destination = destination;
   handle->trampoline = executable;
   handle->trampoline_capacity = stub_length;
-  handle->stolen_size = relocation.source_size;
-  handle->emitted_size = relocation.trampoline_size;
   if ((address % ONION_X64_ATOMIC_PATCH_SIZE) == 0) {
     onion_x64_atomic_patch patch{};
     if (!onion_x64_build_atomic_patch(
