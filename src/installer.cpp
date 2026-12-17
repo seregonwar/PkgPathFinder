@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <fcntl.h>
 #include <ps5/kernel.h>
@@ -50,8 +51,10 @@ struct PlayGoInfo {
   char languages[kNumLanguages][kLanguageSize];
   char playgo_scenario_ids[kNumPlayGoIds][kScenarioIdSize];
   char content_ids[kNumPlayGoIds][kContentIdSize];
-  unsigned char unknown[6480];
+  // Verified PS5 AppInstUtil ABI: 0x2708 bytes total.
+  unsigned char unknown[6488];
 };
+static_assert(sizeof(PlayGoInfo) == 0x2708, "PlayGoInfo ABI size mismatch");
 
 using InitializeFn = int (*)();
 using InstallByPackageFn = int (*)(MetaInfo*, AppInstallPkgInfo*, PlayGoInfo*);
@@ -137,6 +140,34 @@ int resolve_appinst_api() {
   return 0;
 }
 
+std::uint16_t read_le16(const unsigned char* p) {
+  return static_cast<std::uint16_t>(p[0] | (p[1] << 8));
+}
+
+std::uint16_t read_be16(const unsigned char* p) {
+  return static_cast<std::uint16_t>((p[0] << 8) | p[1]);
+}
+
+std::uint64_t read_le64(const unsigned char* p) {
+  std::uint64_t value = 0;
+  for (int i = 0; i < 8; ++i)
+    value |= static_cast<std::uint64_t>(p[i]) << (i * 8);
+  return value;
+}
+
+std::string magic_hex(const unsigned char* p, size_t n = 4) {
+  char text[32] = {};
+  size_t pos = 0;
+  for (size_t i = 0; i < n && pos + 2 < sizeof(text); ++i) {
+    const int added =
+        std::snprintf(text + pos, sizeof(text) - pos, "%02x", p[i]);
+    if (added <= 0)
+      break;
+    pos += static_cast<size_t>(added);
+  }
+  return std::string(text, pos);
+}
+
 bool read_pkg_content_id(const std::string& shell_path,
                          std::string* content_id) {
   if (!content_id)
@@ -158,6 +189,65 @@ bool read_pkg_content_id(const std::string& shell_path,
     return false;
   content_id->assign(reinterpret_cast<const char*>(header + 0x40), 36);
   return true;
+}
+
+// Log the package container headers so a rejected install (for example
+// 0x80f00100 from AppSubcontainerGetNpDrmContentInfo) can be told apart from
+// an ABI/path problem without needing the console's klog. AppInstUtil expects
+// the NP DRM content container (\x7fCNT) either at offset 0 (PS4 package) or at
+// the offset named by the PS5 FIH/LIH header.
+void log_pkg_header(const std::string& shell_path, long long file_size) {
+  const int fd = ::open(shell_path.c_str(), O_RDONLY);
+  if (fd < 0) {
+    PKP_LOGW("installer: header inspect open failed");
+    return;
+  }
+  unsigned char head[0x60] = {};
+  const ssize_t got = ::pread(fd, head, sizeof(head), 0);
+  if (got < 0x60) {
+    PKP_LOGW("installer: header inspect short read (%ld)",
+             static_cast<long>(got));
+    ::close(fd);
+    return;
+  }
+  const std::string magic = magic_hex(head);
+  if (std::memcmp(head, "\x7f" "FIH", 4) == 0) {
+    const std::uint16_t version = read_le16(head + 6);
+    const std::uint64_t pfs_off = read_le64(head + 0x10);
+    const std::uint64_t pfs_size = read_le64(head + 0x18);
+    const std::uint64_t cnt_off = read_le64(head + 0x58);
+    unsigned char cnt_magic[4] = {};
+    const ssize_t cnt_got = ::pread(fd, cnt_magic, sizeof(cnt_magic),
+                                    static_cast<off_t>(cnt_off));
+    PKP_LOGI("installer: PKG header magic=%s FIH signed=0x%02x version=%u "
+             "pfs=0x%llx+0x%llx cnt=0x%llx cnt_magic=%s (size=%lld)",
+             magic.c_str(), head[5], version,
+             static_cast<unsigned long long>(pfs_off),
+             static_cast<unsigned long long>(pfs_size),
+             static_cast<unsigned long long>(cnt_off),
+             cnt_got == 4 ? magic_hex(cnt_magic).c_str() : "short",
+             file_size);
+  } else if (std::memcmp(head, "\x7f" "LIH", 4) == 0) {
+    const std::uint16_t version = read_le16(head + 6);
+    const std::uint64_t cnt_off = read_le64(head + 0x30);
+    unsigned char cnt_magic[4] = {};
+    const ssize_t cnt_got = ::pread(fd, cnt_magic, sizeof(cnt_magic),
+                                    static_cast<off_t>(cnt_off));
+    PKP_LOGI("installer: PKG header magic=%s LIH version=%u cnt=0x%llx "
+             "cnt_magic=%s (size=%lld)",
+             magic.c_str(), version,
+             static_cast<unsigned long long>(cnt_off),
+             cnt_got == 4 ? magic_hex(cnt_magic).c_str() : "short",
+             file_size);
+  } else if (std::memcmp(head, "\x7f" "CNT", 4) == 0) {
+    const std::uint16_t version = read_be16(head + 6);
+    PKP_LOGI("installer: PKG header magic=%s CNT be_version=%u (size=%lld)",
+             magic.c_str(), version, file_size);
+  } else {
+    PKP_LOGW("installer: PKG header magic=%s unknown (size=%lld)",
+             magic.c_str(), file_size);
+  }
+  ::close(fd);
 }
 
 } // namespace
@@ -298,10 +388,11 @@ bool request_install(const std::string& system_path,
     return false;
   }
 
-  // libSceAppInstUtil expects internal-drive packages in the /user/data view.
-  const std::string install_uri = shell_path;
-  PKP_LOGI("installer: installing %s (install uri %s, %lld bytes)",
-           system_path.c_str(), install_uri.c_str(),
+  log_pkg_header(shell_path, static_cast<long long>(st.st_size));
+
+  // SceShellCore's AppPromoter/AppInstaller reads the system path (/data/...).
+  PKP_LOGI("installer: installing %s (shell uri %s, %lld bytes)",
+           system_path.c_str(), shell_path.c_str(),
            static_cast<long long>(st.st_size));
 
   int raw_rc = 0;
@@ -316,8 +407,14 @@ bool request_install(const std::string& system_path,
 
   PKP_LOGW("installer: raw AppInstUtil failed (0x%x), trying native plugin",
            static_cast<unsigned>(raw_rc));
-  if (try_native_plugin_install(install_uri))
+  if (try_native_plugin_install(system_path)) {
+    pkp::log_line(pkp::LogLevel::Info,
+                  "installer: native Package Installer requested for %s",
+                  system_path.c_str());
+    pkp::notify_toast("PkgPathFinder: native installer requested (%s)",
+                      display_name.c_str());
     return true;
+  }
 
   pkp::notify_toast("PkgPathFinder: install failed 0x%x",
                     static_cast<unsigned>(raw_rc));

@@ -87,9 +87,16 @@ rischiare di costruire `FileItem` con un path non compatibile con
 4. L'installazione usa prima `libSceAppInstUtil.sprx` in modo diretto
    (`sceAppInstUtilInitialize` + `sceAppInstUtilInstallByPackage`), provando
    `/user/data/...` e poi `/data/...`, con `MetaInfo` azzerato incluso il tail
-   e `content_id` letto dall'header per i PKG PS4. In fallback usa il flusso
+   (`unknown_30` + `reserved[7]`), `PlayGoInfo` di 0x2708 byte e `content_id`
+   letto dall'header per i PKG PS4. Prima della chiamata viene ispezionato
+   l'header del contenitore (`\x7fCNT`, `\x7fFIH` con offset CNT a `+0x58`,
+   `\x7fLIH` con offset CNT a `+0x30`) e il magic letto all'offset CNT viene
+   scritto nel log: un rifiuto `0x80F00100`
+   (`SCE_NP_DRM_CONTENT_ERROR_HEADERFORMAT`) da
+   `AppSubcontainerGetNpDrmContentInfo` in `SceShellCore` indica quindi un
+   contenitore non conforme, non un problema di ABI. In fallback usa il flusso
    nativo `Plugin.SetInstallTarget(string)` sull'istanza catturata in
-   `GetHandler`.
+   `GetHandler`, passando il path di sistema `/data/...`.
 
 ## Vista path ShellUI vs sistema
 
@@ -101,11 +108,13 @@ Da OnionHEN (`pkg_installer.cpp`, `usb_storage.cpp`, commenti `prx.cpp`):
 
 PkgPathFinder lavora solo sul disco interno: `system_path = /data/<rel>` per
 la logica applicativa, `shell_path = /user/data/<rel>` per il filesystem di
-ShellUI. Il path passato a `SetInstallTarget` e a `MetaInfo.uri` e' quello
-`/user/data/...`, perche' il servizio di installazione (in `SceShellCore`) apre
-i PKG interni tramite la vista `/user/data`; `/data` in quel contesto non
-risolve (`sceKernelOpen` -> `0x80020002`). Anche `MetaInfo` va azzerato oltre
-`icon_url` (8 qword), perche' il firmware 13.60 legge quei byte.
+ShellUI. `libSceAppInstUtil` viene invocata con entrambe le viste (prima
+`/user/data/...`, poi `/data/...`); il fallback nativo `SetInstallTarget`
+riceve il path di sistema `/data/...`, mentre `SceShellCore` apre il file nel
+proprio namespace. Anche `MetaInfo` va azzerato oltre `icon_url` (8 qword),
+perche' il firmware 13.60 legge quei byte (il campo a `+0x30` se non nullo
+attiva il percorso patch), e `PlayGoInfo` deve essere di 0x2708 byte perche'
+`libSceAppInstUtil` ne inoltra esattamente 0x2708 via IPC.
 
 ## Kernel
 

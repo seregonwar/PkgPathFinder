@@ -21,18 +21,26 @@ XML di PS5 Settings (link per le cartelle, bottoni con conferma per i `.pkg`).
 
 - Aggiunge la voce **Internal disk PKG search** direttamente nella pagina
   nativa del Package Installer (nessuna voce separata nel Toolbox/Debug
-  Settings).
+  Settings). E' un `<button>` (non un `<link>`) perche' `PageDefault.OnPress`
+  tratta ogni `<link>` della pagina `id_pkginstaller` come target di
+  installazione; la pressione viene consumata e la pagina radice aperta con
+  `UIManager.Instance.Push`.
 - **Browse internal storage**: naviga `/data` cartella per cartella; mostra
   sottocartelle e file `.pkg` (case-insensitive), con dimensione e path.
 - **Scan internal storage for PKG**: ricerca ricorsiva sotto `/data` con limiti
   di sicurezza (profondita' 10, 400 cartelle, 20000 entry, 128 risultati).
 - Selezione di un `.pkg`: conferma nativa, poi avvio dell'installazione tramite
-  `libSceAppInstUtil.sprx` (`sceAppInstUtilInitialize` +
+  `libSceAppInstUtil.sprx` gia' caricato nel processo ShellUI
+  (`kernel_dynlib_handle` + `kernel_dynlib_dlsym`, `sceAppInstUtilInitialize` +
   `sceAppInstUtilInstallByPackage`, path `/user/data/...` o `/data/...`, con
-  `content_id` letto dall'header per i PKG PS4).
+  `content_id` letto dall'header per i PKG PS4 e ABI `MetaInfo` 0x70 byte /
+  `PlayGoInfo` 0x2708 byte azzerati).
+- Ispezione header PKG nel log (`\x7fCNT`, `\x7fFIH`, `\x7fLIH`, magic letto
+  all'offset del contenitore CNT): permette di distinguere subito un
+  contenitore non conforme (es. `0x80F00100`) da un problema di path/ABI.
 - Fallback sul flusso nativo del Package Installer
-  (`PkgInstallerUI3.Plugin.SetInstallTarget(string)`) se la chiamata diretta
-  fallisce.
+  (`PkgInstallerUI3.Plugin.SetInstallTarget(string)` con path `/data/...`) se
+  la chiamata diretta fallisce.
 - Log su `/user/data/PkgPathFinder.log`.
 
 ## Architettura
@@ -57,18 +65,20 @@ Dentro il processo ShellUI:
    kernel).
 2. Quando Settings richiede il manifest nativo del Package Installer, il hook
    restituisce una copia dell'XML originale (stessi id/attributi) con in piu'
-   `<link id="id_pkgpathfinder_internal" file="PkgInstaller/data/pkgpathfinder.xml" .../>`.
-3. Le risorse manifest `PkgInstaller.data.pkgpathfinder*.xml` vengono generate
-   al volo in `MemoryStream` Mono e servite allo stesso stack Settings.
+   `<button id="id_pkgpathfinder_internal" title="Internal disk PKG search" .../>`.
+3. Le risorse manifest `PkgInstaller.data.pkgpathfinder*.xml` (nomi con punti,
+   non con slash) vengono generate al volo in `MemoryStream` Mono e servite
+   allo stesso stack Settings; `GetHandler` restituisce per gli id
+   `id_pkgpathfinder_*` un'istanza no-op di `SettingsHandler`.
 4. La pressione dei bottoni `.pkg` viene intercettata in
    `SettingPage.OnPressed`; l'id `id_pkgpathfinder_*` viene consumato dopo
    l'avvio dell'installazione.
-5. `PkgInstallerUI3.Plugin.GetHandler` viene agganciato solo per memorizzare
-   l'istanza viva del plugin nativo (GCHandle pinnato), usata per
+5. `PkgInstallerUI3.Plugin.GetHandler` viene agganciato per memorizzare
+   l'istanza viva del plugin nativo (GCHandle pinnato), usata come fallback per
    `SetInstallTarget(string)`.
 6. Mapping path: il filesystem viene letto nella vista ShellUI
-   `/user/data/...`; l'installer riceve il path di sistema `/data/...`
-   (equivalente a `/user` + path per la vista ShellUI).
+   `/user/data/...`; AppInstUtil viene chiamata con `/user/data/...` e poi
+   `/data/...`; il fallback nativo riceve il path di sistema `/data/...`.
 
 Maggiori dettagli su classi, risorse e verifica statica sono in
 [`docs/analysis.md`](docs/analysis.md).
@@ -132,9 +142,12 @@ Dopo l'iniezione:
 - sfogliare `/data` o lanciare la scansione e selezionare un `.pkg`.
 
 Nessuna patch kernel e' necessaria per questo flusso: ShellUI accede gia' a
-`/user/data` e le API AppInstUtil devono essere invocate dal processo ShellUI
-(come fa il Package Installer nativo). Il fallback carica
-`/system/common/lib/libSceAppInstUtil.sprx` nel processo corrente.
+`/user/data` e le API AppInstUtil vengono invocate dal processo ShellUI (come
+fa il Package Installer nativo). `libSceAppInstUtil.sprx` e' gia' caricato in
+`SceShellUI`: viene risolto con `kernel_dynlib_handle(getpid(),
+"libSceAppInstUtil.sprx", &handle)` e `kernel_dynlib_dlsym`; il tentativo di
+`sceKernelLoadStartModule("/system/common/lib/libSceAppInstUtil.sprx")` resta
+solo come fallback e nel sandbox ShellUI fallisce con `0x80020002`.
 
 ## Note e limiti
 
@@ -143,8 +156,12 @@ Nessuna patch kernel e' necessaria per questo flusso: ShellUI accede gia' a
 - Il caricamento XML e i bottoni usano gli stessi hook/eventi del framework
   Settings nativo; non viene sostituita la pagina con una voce esterna.
 - La scansione ricorsiva e' volutamente limitata per non bloccare il thread UI.
-- Se `SetInstallTarget` non apre il flusso nativo, viene usato AppInstUtil
-  diretto; in tal caso il progresso e' gestito dal sistema/background.
+- Se `sceAppInstUtilInstallByPackage` viene rifiutata, viene tentato il flusso
+  nativo `SetInstallTarget`; in caso di rifiuto di entrambi i percorsi il toast
+  mostra il codice di errore AppInstUtil.
+- Un errore `0x80F00100` (`SCE_NP_DRM_CONTENT_ERROR_HEADERFORMAT`) con header
+  PKG valido nel log indica che il contenitore non e' accettato dal firmware
+  (es. FPKG non conforme o non supportato), non un problema di path.
 - `GetManifestResourceStream`, `SettingPage.OnPressed`,
   `SettingsPlugin.GetString` e `PkgInstallerUI3.Plugin.GetHandler` richiedono
   indirizzi AOT allineati a 16 byte (come per i detour di OnionHEN). Il log

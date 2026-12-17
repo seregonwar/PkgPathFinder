@@ -175,6 +175,9 @@ MonoObject* GetHandler_Hook(MonoObject* instance, MonoString* id) {
         return handler;
       PKP_LOGE("hooks: no generic handler for custom page %s",
                page_id.c_str());
+    } else if (page_id == "id_install" || page_id == "id_pkginstaller") {
+      PKP_LOGD("hooks: native PageInstaller handler requested for %s",
+               page_id.c_str());
     }
   }
   return g_orig_get_handler ? g_orig_get_handler(instance, id) : nullptr;
