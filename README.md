@@ -1,180 +1,200 @@
 # PkgPathFinder
 
-Estensione del **Package Installer nativo** di PS5 (Debug Settings > Game >
-Package Installer) per cercare, sfogliare e installare file `.pkg` salvati in
-qualsiasi cartella del disco interno (`/data`, vista ShellUI `/user/data`).
+[![Latest release](https://img.shields.io/github/v/release/seregonwar/PkgPathFinder?style=for-the-badge&logo=github&label=release)](https://github.com/seregonwar/PkgPathFinder/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/seregonwar/PkgPathFinder/total?style=for-the-badge&logo=github&label=downloads)](https://github.com/seregonwar/PkgPathFinder/releases)
+[![License](https://img.shields.io/github/license/seregonwar/PkgPathFinder?style=for-the-badge&logo=gnu&label=license)](LICENSE)
+![Platform](https://img.shields.io/badge/platform-PS5-003791?style=for-the-badge&logo=playstation&logoColor=white)
 
-Il payload viene iniettato nel processo `SceShellUI` e modifica la pagina reale
-del Package Installer: intercetta il manifest XML nativo
+PkgPathFinder is an extension for the **native PS5 Package Installer**
+(Debug Settings > Game > Package Installer) that lets you search, browse, and
+install `.pkg` files stored anywhere on the internal drive (`/data`; `/user/data`
+inside the ShellUI sandbox).
+
+The payload is injected into the `SceShellUI` process and modifies the real
+Package Installer page: it intercepts the native XML manifest
 `Sce.Vsh.ShellUI.Legacy.src.Sce.Vsh.ShellUI.Settings.Plugins.PkgInstaller.data.pkginstaller.xml`
-e restituisce lo stesso documento con una voce in piu':
+and returns the same document with one additional entry:
 
 ```
 Internal disk PKG search
 ```
 
-La voce apre, nello stack di pagine Settings del plugin `pkginstaller_plugin`,
-un browser/ricerca per `.pkg` su `/data`. Le pagine generate riusano lo schema
-XML di PS5 Settings (link per le cartelle, bottoni con conferma per i `.pkg`).
+That entry opens a `.pkg` browser/search inside the Settings page stack of the
+`pkginstaller_plugin` plugin. The generated pages reuse the native PS5 Settings
+XML schema (links for folders, confirmation buttons for `.pkg` files).
 
-## Funzionalita'
+## Features
 
-- Aggiunge la voce **Internal disk PKG search** direttamente nella pagina
-  nativa del Package Installer (nessuna voce separata nel Toolbox/Debug
-  Settings). E' un `<button>` (non un `<link>`) perche' `PageDefault.OnPress`
-  tratta ogni `<link>` della pagina `id_pkginstaller` come target di
-  installazione; la pressione viene consumata e la pagina radice aperta con
-  `UIManager.Instance.Push`.
-- **Browse internal storage**: naviga `/data` cartella per cartella; mostra
-  sottocartelle e file `.pkg` (case-insensitive), con dimensione e path.
-- **Scan internal storage for PKG**: ricerca ricorsiva sotto `/data` con limiti
-  di sicurezza (profondita' 10, 400 cartelle, 20000 entry, 128 risultati).
-- Selezione di un `.pkg`: conferma nativa, poi avvio dell'installazione tramite
-  `libSceAppInstUtil.sprx` gia' caricato nel processo ShellUI
+- Adds **Internal disk PKG search** directly to the native Package Installer page
+  (no separate Toolbox/Debug Settings entry). It is a `<button>`, not a `<link>`,
+  because `PageDefault.OnPress` treats every `<link>` on the `id_pkginstaller`
+  page as an installation target; the press is consumed and the root page is
+  opened with `UIManager.Instance.Push`.
+- **Browse internal storage**: navigates `/data` folder by folder, showing
+  subfolders and `.pkg` files (case-insensitive) with size and path.
+- **Scan internal storage for PKG**: recursive search under `/data` with safety
+  limits (depth 10, 400 folders, 20,000 entries, 128 results).
+- Selecting a `.pkg`: native confirmation, then starts the installation through
+  the already-loaded `libSceAppInstUtil.sprx`
   (`kernel_dynlib_handle` + `kernel_dynlib_dlsym`, `sceAppInstUtilInitialize` +
-  `sceAppInstUtilInstallByPackage`, path `/user/data/...` o `/data/...`, con
-  `content_id` letto dall'header per i PKG PS4 e ABI `MetaInfo` 0x70 byte /
-  `PlayGoInfo` 0x2708 byte azzerati).
-- Ispezione header PKG nel log (`\x7fCNT`, `\x7fFIH`, `\x7fLIH`, magic letto
-  all'offset del contenitore CNT): permette di distinguere subito un
-  contenitore non conforme (es. `0x80F00100`) da un problema di path/ABI.
-- Fallback sul flusso nativo del Package Installer
-  (`PkgInstallerUI3.Plugin.SetInstallTarget(string)` con path `/data/...`) se
-  la chiamata diretta fallisce.
-- Log su `/user/data/PkgPathFinder.log`.
+  `sceAppInstUtilInstallByPackage`, paths `/user/data/...` or `/data/...`, with
+  `content_id` read from the header for PS4 packages and zeroed ABI:
+  `MetaInfo` 0x70 bytes / `PlayGoInfo` 0x2708 bytes).
+- PKG header inspection in the log (`\x7fCNT`, `\x7fFIH`, `\x7fLIH`, and the CNT
+  magic read at the computed container offset): immediately distinguishes a
+  non-conforming container (e.g. `0x80F00100`) from a path/ABI issue.
+- Fallback to the native Package Installer flow
+  (`PkgInstallerUI3.Plugin.SetInstallTarget(string)` with path `/data/...`) if
+  the direct call fails.
+- Log at `/user/data/PkgPathFinder.log`.
 
-## Architettura
+## Installation
 
-Il payload e' diviso in due ELF per adattarsi al caricatore `elfldr` standard:
+Grab the latest release from
+[GitHub Releases](https://github.com/seregonwar/PkgPathFinder/releases/latest).
 
-- `PkgPathFinder.elf` (launcher): parte in un processo `payload.elf` spawnato
-  da `elfldr`, individua `SceShellUI`, allega il processo con `PTRACE_AUTHID` e
-  vi carica il modulo embedded tramite l'iniettore ptrace derivato da OnionHEN
-  (`third_party/onion_inject`); il loader risolve anche le importazioni
-  dinamiche del modulo usando i NID e `kernel_dynlib_resolve` nel processo
-  target.
-- `PkgPathFinderShellUI.elf` (modulo): viene eseguito in un thread di
-  `SceShellUI`; qui girano gli hook Mono e la GUI. Viene incorporato nel
-  launcher come dati `.rodata` e puo' essere iniettato anche separatamente con
-  un iniettore ShellUI esterno.
+1. Send `PkgPathFinder.elf` to `elfldr` as a normal payload.
+   The launcher must run in a payload `payload.elf` process (as done by
+   `elfldr_spawn`): it **must not** be executed inside `SceShellUI` itself.
+2. Check the startup toast: `PkgPathFinder v1.0.0 - by Seregon`.
+3. Open **Debug Settings > Game > Package Installer**.
+4. Select **Internal disk PKG search**.
+5. Browse `/data` or start the recursive scan, select a `.pkg`, and confirm.
+6. Check `/user/data/PkgPathFinder.log` for details.
 
-Dentro il processo ShellUI:
+### Requirements
 
-1. `System.Reflection.RuntimeAssembly.GetManifestResourceStream(string)` viene
-   agganciato con un detour x86-64 (diretto, in-process, senza modifiche al
-   kernel).
-2. Quando Settings richiede il manifest nativo del Package Installer, il hook
-   restituisce una copia dell'XML originale (stessi id/attributi) con in piu'
+- PS5 firmware 13.60 (analyzed and tested).
+- An ELF loader (`elfldr` or compatible payload loader).
+- `kstuff` (or equivalent FPKG support on the console) is still required by the
+  system to launch installed FPKGs.
+
+## Usage notes
+
+After injection, check `/user/data/PkgPathFinder.log`: you should see
+`[launcher] ...` lines followed by `mono: ...` and `PkgPathFinder hooks ready`.
+
+- The payload must be injected into `SceShellUI`; if it runs in another process,
+  Mono/ShellUI symbols are not found and the log reports it.
+- The XML loading and buttons use the same hooks/events as the native Settings
+  framework; the page is not replaced with an external entry.
+- The recursive scan is intentionally limited so it does not block the UI thread.
+- If `sceAppInstUtilInstallByPackage` is rejected, the native `SetInstallTarget`
+  flow is tried; if both fail, the toast shows the AppInstUtil error code.
+- An `0x80F00100` error (`SCE_NP_DRM_CONTENT_ERROR_HEADERFORMAT`) with a valid
+  PKG header in the log means the container is not accepted by the firmware
+  (e.g. non-conforming or unsupported FPKG), not a path problem.
+- `GetManifestResourceStream`, `SettingPage.OnPressed`, `SettingsPlugin.GetString`
+  and `PkgInstallerUI3.Plugin.GetHandler` require 16-byte-aligned AOT addresses
+  (as with OnionHEN detours). The log reports the result of each hook.
+
+## Architecture
+
+The payload is split into two ELFs to fit the standard `elfldr` loader:
+
+| File | Role |
+| --- | --- |
+| `PkgPathFinder.elf` | Launcher: starts in the `payload.elf` process spawned by `elfldr`, finds `SceShellUI`, attaches with `PTRACE_AUTHID`, and loads the embedded module via the ptrace injector derived from OnionHEN (`third_party/onion_inject`). |
+| `PkgPathFinderShellUI.elf` | ShellUI module: runs in a `SceShellUI` thread, where the Mono hooks and GUI live. Embedded in the launcher as `.rodata`; can also be injected separately with an external ShellUI injector. |
+
+### Launcher flow
+
+`build/PkgPathFinder.elf` is a **launcher** to send to `elfldr` (it runs in a
+separate `payload.elf` process). The launcher:
+
+1. finds the `SceShellUI` PID via `sysctl(KERN_PROC_PROC)`;
+2. temporarily elevates the authid to `PTRACE_AUTHID` and attaches `SceShellUI`
+   with `ptrace`;
+3. loads the embedded `build/PkgPathFinderShellUI.elf` into `SceShellUI` (full
+   ELF, resolving dynamic imports via NID and `kernel_dynlib_resolve` for
+   `R_X86_64_RELATIVE`, `GLOB_DAT`, `JUMP_SLOT` and `64`);
+4. starts the module in a `SceShellUI` thread through the ptrace stager (same
+   technique as OnionHEN `libNineS` + `libonion_elfldr`);
+5. exits, leaving the ShellUI module active.
+
+### ShellUI module flow
+
+Inside the ShellUI process:
+
+1. `System.Reflection.RuntimeAssembly.GetManifestResourceStream(string)` is
+   hooked with an in-process x86-64 detour (no kernel changes).
+2. When Settings requests the native Package Installer manifest, the hook
+   returns a copy of the original XML (same ids/attributes) plus
    `<button id="id_pkgpathfinder_internal" title="Internal disk PKG search" .../>`.
-3. Le risorse manifest `PkgInstaller.data.pkgpathfinder*.xml` (nomi con punti,
-   non con slash) vengono generate al volo in `MemoryStream` Mono e servite
-   allo stesso stack Settings; `GetHandler` restituisce per gli id
-   `id_pkgpathfinder_*` un'istanza no-op di `SettingsHandler`.
-4. La pressione dei bottoni `.pkg` viene intercettata in
-   `SettingPage.OnPressed`; l'id `id_pkgpathfinder_*` viene consumato dopo
-   l'avvio dell'installazione.
-5. `PkgInstallerUI3.Plugin.GetHandler` viene agganciato per memorizzare
-   l'istanza viva del plugin nativo (GCHandle pinnato), usata come fallback per
+3. The manifest resources `PkgInstaller.data.pkgpathfinder*.xml` (dot-separated
+   names, not slashes) are generated on the fly into a Mono `MemoryStream` and
+   served to the same Settings stack; `GetHandler` returns a no-op
+   `SettingsHandler` instance for `id_pkgpathfinder_*` ids, avoiding
+   `PageDefault`/`PageExecute`.
+4. Presses on `.pkg` buttons are intercepted in `SettingPage.OnPressed`; the
+   `id_pkgpathfinder_*` id is consumed after starting the installation.
+5. `PkgInstallerUI3.Plugin.GetHandler` is hooked to capture the live native
+   plugin instance (pinned GCHandle), used as fallback for
    `SetInstallTarget(string)`.
-6. Mapping path: il filesystem viene letto nella vista ShellUI
-   `/user/data/...`; AppInstUtil viene chiamata con `/user/data/...` e poi
-   `/data/...`; il fallback nativo riceve il path di sistema `/data/...`.
+6. Path mapping: the filesystem is read through the ShellUI view
+   `/user/data/...`; AppInstUtil is called with `/user/data/...` then `/data/...`;
+   the native fallback receives the system path `/data/...`.
 
-Maggiori dettagli su classi, risorse e verifica statica sono in
-[`docs/analysis.md`](docs/analysis.md).
+No kernel patch is required for this flow: ShellUI can already read
+`/user/data` and the AppInstUtil APIs are invoked from the ShellUI process (as
+the native Package Installer does). `libSceAppInstUtil.sprx` is already loaded in
+`SceShellUI`: it is resolved with
+`kernel_dynlib_handle(getpid(), "libSceAppInstUtil.sprx", &handle)` and
+`kernel_dynlib_dlsym`; the fallback attempt with
+`sceKernelLoadStartModule("/system/common/lib/libSceAppInstUtil.sprx")` fails in
+the ShellUI sandbox with `0x80020002`.
 
-## Build
+More details on classes, resources, and static analysis are in
+[`docs/analysis.md`](docs/analysis.md) (Italian).
 
-Prerequisiti:
+## Building
 
-- PS5 Payload SDK in `PS5_PAYLOAD_SDK` (oppure il percorso di default usato da
-  `build.ps1`).
-- LLVM/Clang installato (default `C:\Program Files\LLVM\bin`).
+Requirements:
+
+- PS5 Payload SDK available in `PS5_PAYLOAD_SDK` (or at the default path used
+  by `build.ps1`).
+- LLVM/Clang installed (default `C:\Program Files\LLVM\bin`).
 
 ```powershell
 pwsh -NoProfile -File .\build.ps1
-# output:
-#   build\PkgPathFinder.elf          (launcher da inviare a elfldr)
-#   build\PkgPathFinderShellUI.elf   (modulo embedded / iniettabile a parte)
+# outputs:
+#   build\PkgPathFinder.elf          (launcher to send to elfldr)
+#   build\PkgPathFinderShellUI.elf   (embedded module / standalone ShellUI module)
 ```
 
-Parametri opzionali:
+Optional parameters:
 
 ```powershell
 .\build.ps1 -Sdk C:\path\to\ps5-payload-sdk -ClangDir C:\path\to\llvm\bin `
             -Output build\PkgPathFinder.elf
 ```
 
-Su Linux/WSL con `prospero-cmake` e SDK completo e' disponibile anche
-`CMakeLists.txt`.
+On Linux/WSL with `prospero-cmake` and the full SDK, `CMakeLists.txt` is also
+available (it builds the ShellUI module only; `build.ps1` also assembles and
+embeds it into the launcher).
 
-## Architettura in due fasi
+### Project layout
 
-`build\PkgPathFinder.elf` e' un **launcher** da inviare a `elfldr` (viene
-eseguito in un processo `payload.elf` separato). Il launcher:
+```
+src/          ShellUI module sources (hooks, Mono interop, XML pages, installer)
+launcher/     Self-injecting launcher and embedded ELF loader
+third_party/  onion_detour (x86-64 detour) and onion_inject (ptrace injector)
+cmake/        CMake helpers
+docs/         Static analysis notes
+build.ps1     Windows build script for both ELFs
+```
 
-1. trova il PID di `SceShellUI` tramite `sysctl(KERN_PROC_PROC)`;
-2. eleva temporaneamente l'authid a `PTRACE_AUTHID` e allega `SceShellUI` con
-   `ptrace`;
-3. carica nel processo `SceShellUI` il modulo embedded
-   `build\PkgPathFinderShellUI.elf` (ELF completo, con risoluzione delle
-   importazioni dynamic tramite NID e `kernel_dynlib_resolve`);
-4. avvia il modulo in un thread di `SceShellUI` tramite lo stager ptrace
-   (stessa tecnica di OnionHEN `libNineS` + `libonion_elfldr`);
-5. termina, lasciando attivo il modulo ShellUI.
+## License and credits
 
-Il modulo `PkgPathFinderShellUI.elf` (generato anche come file separato in
-`build\`) e' quello che installa gli hook Mono e modifica la GUI; puo' essere
-iniettato anche direttamente in `SceShellUI` con un iniettore esterno.
+This project is licensed under the GNU General Public License v3.0; see
+[`LICENSE`](LICENSE).
 
-## Installazione / iniezione
-
-Inviare `build\PkgPathFinder.elf` a `elfldr` come payload normale. Il launcher
-deve girare in un processo payload `payload.elf` (come avviene con
-`elfldr_spawn`): NON deve essere eseguito dentro `SceShellUI` stesso.
-
-Dopo l'iniezione:
-
-- controllare `/user/data/PkgPathFinder.log`: devono comparire le righe
-  `[launcher] ...` seguite da `mono: ...` / `PkgPathFinder hooks ready`;
-- aprire **Debug Settings > Game > Package Installer**;
-- selezionare **Internal disk PKG search**;
-- sfogliare `/data` o lanciare la scansione e selezionare un `.pkg`.
-
-Nessuna patch kernel e' necessaria per questo flusso: ShellUI accede gia' a
-`/user/data` e le API AppInstUtil vengono invocate dal processo ShellUI (come
-fa il Package Installer nativo). `libSceAppInstUtil.sprx` e' gia' caricato in
-`SceShellUI`: viene risolto con `kernel_dynlib_handle(getpid(),
-"libSceAppInstUtil.sprx", &handle)` e `kernel_dynlib_dlsym`; il tentativo di
-`sceKernelLoadStartModule("/system/common/lib/libSceAppInstUtil.sprx")` resta
-solo come fallback e nel sandbox ShellUI fallisce con `0x80020002`.
-
-## Note e limiti
-
-- Il payload deve essere iniettato in `SceShellUI`; se viene eseguito in un
-  altro processo i simboli Mono/ShellUI non vengono trovati e il log lo indica.
-- Il caricamento XML e i bottoni usano gli stessi hook/eventi del framework
-  Settings nativo; non viene sostituita la pagina con una voce esterna.
-- La scansione ricorsiva e' volutamente limitata per non bloccare il thread UI.
-- Se `sceAppInstUtilInstallByPackage` viene rifiutata, viene tentato il flusso
-  nativo `SetInstallTarget`; in caso di rifiuto di entrambi i percorsi il toast
-  mostra il codice di errore AppInstUtil.
-- Un errore `0x80F00100` (`SCE_NP_DRM_CONTENT_ERROR_HEADERFORMAT`) con header
-  PKG valido nel log indica che il contenitore non e' accettato dal firmware
-  (es. FPKG non conforme o non supportato), non un problema di path.
-- `GetManifestResourceStream`, `SettingPage.OnPressed`,
-  `SettingsPlugin.GetString` e `PkgInstallerUI3.Plugin.GetHandler` richiedono
-  indirizzi AOT allineati a 16 byte (come per i detour di OnionHEN). Il log
-  riporta l'esito di ogni hook.
-
-## Licenza e crediti
-
-Il detour x86-64 in `third_party/onion_detour` e il caricatore/iniettore
-ptrace in `third_party/onion_inject` derivano da OnionHEN (`libonion_detour`,
-`libNineS`, `libonion_elfldr`, `libonion_proc`, GPL-3.0-or-later); vedere
-`LICENSE` e le intestazioni nei file. Il loader embedded e' stato esteso per
-risolvere anche `R_X86_64_GLOB_DAT`/`JUMP_SLOT`/`64` oltre a
-`R_X86_64_RELATIVE`, necessario per il modulo ShellUI con import da
-`libSceLibcInternal`/`libkernel_sys`. Le tecniche di modifica manifest/hook
-Mono e il riferimento per il controllo UI vengono da OnionHEN; l'analisi
-statica dei binari PS5 usa `kdiff`.
+The x86-64 detour in `third_party/onion_detour` and the ptrace loader/injector in
+`third_party/onion_inject` are derived from OnionHEN (`libonion_detour`,
+`libNineS`, `libonion_elfldr`, `libonion_proc`, GPL-3.0-or-later); see `LICENSE`
+and the headers in those files. The embedded loader was extended to resolve
+`R_X86_64_GLOB_DAT`, `R_X86_64_JUMP_SLOT` and `64` in addition to
+`R_X86_64_RELATIVE`, required by the ShellUI module importing from
+`libSceLibcInternal` and `libkernel_sys`. The manifest modification/Mono hook
+techniques and the UI reference come from OnionHEN; static analysis of PS5
+binaries uses `kdiff`.
