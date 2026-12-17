@@ -13,7 +13,7 @@ constexpr const char kNativePkgInstallerXml[] = R"XML(<?xml version="1.0" encodi
 	<!-- Package Installer -->
 	<setting_list id="id_pkginstaller" title="Package Installer" restorable="false">
 		<message id="id_message" title="msg_wait" busyindicator="true"/>
-		<link id="id_pkgpathfinder_internal" title="Internal disk PKG search" file="PkgInstaller/data/pkgpathfinder.xml" second_title="Browse, scan and install PKG files on internal storage"/>
+		<button id="id_pkgpathfinder_internal" title="Internal disk PKG search" second_title="Browse, scan and install PKG files on internal storage"/>
 		<option id="_option" list_highlight="false">
 			<option id="option_sort" title="msg_sort">
 				<option_item id="option_sort_name_asc" title="msg_sort_name_az"/>

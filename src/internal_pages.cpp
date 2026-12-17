@@ -105,10 +105,9 @@ std::string page_begin(std::string_view id, std::string_view title) {
   std::string out;
   out.reserve(1024);
   out += "<?xml version=\"1.0\" encoding=\"UTF-8\" ?>\n";
-  // Dynamic pages are rendered with the generic Debug Settings handler, which
-  // accepts arbitrary setting_list ids (unlike the Package Installer plugin,
-  // whose GetHandler only knows id_pkginstaller/id_install).
-  out += "<system_settings version=\"1.0\" plugin=\"debug_settings_plugin\">\n";
+  // Keep our dynamic pages in the Package Installer plugin; Plugin.GetHandler
+  // returns a generic no-op SettingsHandler for id_pkgpathfinder_* page ids.
+  out += "<system_settings version=\"1.0\" plugin=\"pkginstaller_plugin\">\n";
   out += "  <setting_list id=\"";
   out += xml_escape(id);
   out += "\" title=\"";

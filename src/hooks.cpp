@@ -24,6 +24,51 @@ OnPressedFn g_orig_on_pressed = nullptr;
 GetHandlerFn g_orig_get_handler = nullptr;
 GetStringFn g_orig_get_string = nullptr;
 
+MonoObject* g_generic_handler = nullptr;
+uint32_t g_generic_handler_handle = 0;
+
+MonoObject* generic_settings_handler() {
+  if (g_generic_handler)
+    return g_generic_handler;
+  MonoImage* legacy = mono::legacy_image();
+  MonoDomain* domain = mono::current_domain();
+  if (!legacy || !domain || !mono::mono_class_from_name ||
+      !mono::mono_class_get_method_from_name || !mono::mono_object_new ||
+      !mono::mono_runtime_invoke) {
+    PKP_LOGE("hooks: generic SettingsHandler prerequisites unavailable");
+    return nullptr;
+  }
+  MonoClass* klass = mono::mono_class_from_name(
+      legacy, "Sce.Vsh.ShellUI.Settings.CoreUI3", "SettingsHandler");
+  if (!klass) {
+    PKP_LOGE("hooks: SettingsHandler class not found");
+    return nullptr;
+  }
+  MonoMethod* ctor =
+      mono::mono_class_get_method_from_name(klass, ".ctor", 0);
+  if (!ctor) {
+    PKP_LOGE("hooks: SettingsHandler .ctor not found");
+    return nullptr;
+  }
+  MonoObject* object = mono::mono_object_new(domain, klass);
+  if (!object) {
+    PKP_LOGE("hooks: SettingsHandler allocation failed");
+    return nullptr;
+  }
+  MonoObject* exception = nullptr;
+  mono::mono_runtime_invoke(ctor, object, nullptr, &exception);
+  if (exception) {
+    PKP_LOGE("hooks: SettingsHandler .ctor threw (exc=%p)",
+             static_cast<void*>(exception));
+    return nullptr;
+  }
+  if (mono::mono_gchandle_new)
+    g_generic_handler_handle = mono::mono_gchandle_new(object, 1);
+  g_generic_handler = object;
+  PKP_LOGI("hooks: created generic SettingsHandler for custom pages");
+  return object;
+}
+
 bool hook_method(const char* tag, MonoImage* image, const char* name_space,
                  const char* klass_name, const char* method_name, int argc,
                  void* hook, void** original, bool required) {
@@ -123,6 +168,15 @@ int OnPressed_Hook(MonoObject* instance, MonoObject* element, MonoObject* event)
 MonoObject* GetHandler_Hook(MonoObject* instance, MonoString* id) {
   if (instance)
     installer::note_plugin_instance(instance);
+  if (id) {
+    const std::string page_id = mono::string_text(id);
+    if (page_id.rfind("id_pkgpathfinder_", 0) == 0) {
+      if (MonoObject* handler = generic_settings_handler())
+        return handler;
+      PKP_LOGE("hooks: no generic handler for custom page %s",
+               page_id.c_str());
+    }
+  }
   return g_orig_get_handler ? g_orig_get_handler(instance, id) : nullptr;
 }
 
