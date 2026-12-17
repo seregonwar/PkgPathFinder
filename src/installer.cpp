@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstring>
 #include <fcntl.h>
+#include <ps5/kernel.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -78,35 +79,54 @@ int resolve_appinst_api() {
   if (g_appinst.initialized)
     return 0;
   if (g_appinst.module_id < 0) {
-    g_appinst.module_id = sceKernelLoadStartModule(
-        "/system/common/lib/libSceAppInstUtil.sprx", 0, nullptr, 0, 0,
-        nullptr);
-    if (g_appinst.module_id < 0) {
-      PKP_LOGE("installer: load libSceAppInstUtil failed: 0x%x",
+    // libSceAppInstUtil.sprx is already loaded in SceShellUI; resolving it
+    // via sceKernelLoadStartModule fails with ENOENT under the vsh sandbox.
+    uint32_t handle = 0;
+    if (kernel_dynlib_handle(::getpid(), "libSceAppInstUtil.sprx", &handle) == 0 &&
+        handle != 0) {
+      g_appinst.module_id = static_cast<int>(handle);
+      PKP_LOGI("installer: using loaded libSceAppInstUtil handle=0x%x", handle);
+    } else {
+      PKP_LOGW("installer: libSceAppInstUtil handle lookup failed, trying load");
+      g_appinst.module_id = sceKernelLoadStartModule(
+          "/system/common/lib/libSceAppInstUtil.sprx", 0, nullptr, 0, 0,
+          nullptr);
+      if (g_appinst.module_id < 0) {
+        g_appinst.module_id = sceKernelLoadStartModule(
+            "/system_ex/common/lib/libSceAppInstUtil.sprx", 0, nullptr, 0, 0,
+            nullptr);
+      }
+      if (g_appinst.module_id < 0) {
+        PKP_LOGE("installer: load libSceAppInstUtil failed: 0x%x",
+                 static_cast<unsigned>(g_appinst.module_id));
+        return g_appinst.module_id;
+      }
+      PKP_LOGI("installer: loaded libSceAppInstUtil handle=0x%x",
                static_cast<unsigned>(g_appinst.module_id));
-      return g_appinst.module_id;
     }
   }
 
-  void* initialize = nullptr;
-  int rc = sceKernelDlsym(g_appinst.module_id, "sceAppInstUtilInitialize",
-                          &initialize);
-  if (rc != 0 || !initialize) {
-    PKP_LOGE("installer: dlsym initialize failed rc=0x%x", static_cast<unsigned>(rc));
-    return rc != 0 ? rc : -2;
+  const pid_t pid = ::getpid();
+  const uint32_t handle = static_cast<uint32_t>(g_appinst.module_id);
+  const intptr_t initialize_addr =
+      kernel_dynlib_dlsym(pid, handle, "sceAppInstUtilInitialize");
+  if (initialize_addr <= 0) {
+    PKP_LOGE("installer: dlsym initialize failed (%#llx)",
+             static_cast<unsigned long long>(initialize_addr));
+    return -2;
   }
-  void* install = nullptr;
-  rc = sceKernelDlsym(g_appinst.module_id, "sceAppInstUtilInstallByPackage",
-                      &install);
-  if (rc != 0 || !install) {
-    PKP_LOGE("installer: dlsym install failed rc=0x%x", static_cast<unsigned>(rc));
-    return rc != 0 ? rc : -2;
+  const intptr_t install_addr =
+      kernel_dynlib_dlsym(pid, handle, "sceAppInstUtilInstallByPackage");
+  if (install_addr <= 0) {
+    PKP_LOGE("installer: dlsym install failed (%#llx)",
+             static_cast<unsigned long long>(install_addr));
+    return -2;
   }
 
-  g_appinst.initialize = reinterpret_cast<InitializeFn>(initialize);
+  g_appinst.initialize = reinterpret_cast<InitializeFn>(initialize_addr);
   g_appinst.install_by_package =
-      reinterpret_cast<InstallByPackageFn>(install);
-  rc = g_appinst.initialize();
+      reinterpret_cast<InstallByPackageFn>(install_addr);
+  const int rc = g_appinst.initialize();
   // ShellUI may already have initialized AppInstUtil; do not abort on a
   // non-zero return (typically "already initialized"). The install call below
   // will report the real error if initialization really failed.
