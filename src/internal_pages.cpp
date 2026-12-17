@@ -23,7 +23,7 @@ constexpr const char* kRootPageId = "id_pkgpathfinder_page_root";
 constexpr const char* kDirLinkPrefix = "id_pkgpathfinder_dir_";
 constexpr const char* kFileButtonPrefix = "id_pkgpathfinder_file_";
 constexpr const char* kResultButtonPrefix = "id_pkgpathfinder_result_";
-constexpr const char* kNodeFilePrefix = "PkgInstaller/data/pkgpathfinder_node_";
+constexpr const char* kNodeFilePrefix = "PkgInstaller.data.pkgpathfinder_node_";
 constexpr const char* kPkgDataRelPrefix = "PkgInstaller/data/";
 
 constexpr std::size_t kMaxListingEntries = 200;
