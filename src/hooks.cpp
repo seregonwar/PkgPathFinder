@@ -4,6 +4,7 @@
 #include "internal_pages.hpp"
 #include "logging.hpp"
 #include "mono_api.hpp"
+#include "navigation.hpp"
 #include "pkginstaller_xml.hpp"
 #include "resources.hpp"
 
@@ -98,6 +99,17 @@ MonoObject* GetManifestResourceStream_Hook(MonoObject* instance,
 int OnPressed_Hook(MonoObject* instance, MonoObject* element, MonoObject* event) {
   if (element) {
     const std::string id = mono::property_string(element, "Id");
+    if (id == "id_pkgpathfinder_internal") {
+      // PageDefault treats any link press on id_pkginstaller as an install
+      // target. Consume the press and open our page through UIManager instead.
+      if (navigation::push_resource("PkgInstaller/data/pkgpathfinder.xml")) {
+        PKP_LOGI("press: opened Internal disk PKG search");
+        return 0;
+      }
+      PKP_LOGE("press: failed to open Internal disk PKG search");
+      pkp::notify_toast("PkgPathFinder: navigation unavailable");
+      return 0;
+    }
     if (!id.empty() && pages::handle_press(id)) {
       PKP_LOGD("press: consumed %s", id.c_str());
       return 0;

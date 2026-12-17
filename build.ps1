@@ -87,6 +87,7 @@ $shelluiSources = @(
     "src/mono_api.cpp",
     "src/internal_pages.cpp",
     "src/installer.cpp",
+    "src/navigation.cpp",
     "src/hooks.cpp",
     "third_party/onion_detour/source/detour.cpp",
     "third_party/onion_detour/source/hde64.cpp",

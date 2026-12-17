@@ -73,8 +73,13 @@ rischiare di costruire `FileItem` con un path non compatibile con
    `<link>` alla pagina radice nativa `id_pkginstaller`. La pagina nativa resta
    intatta (stessi ID, sort, pannello custom, footer).
 2. Le pagine figlie sono servite dallo stesso hook manifest come risorse
-   `PkgInstaller.data.pkgpathfinder*.xml` con `plugin="pkginstaller_plugin"`,
-   cosi' lo stack Settings rimane nel plugin del Package Installer.
+   `PkgInstaller.data.pkgpathfinder*.xml` con `plugin="debug_settings_plugin"`
+   (handler generico che accetta id di pagina arbitrari). Il link nella pagina
+   nativa `id_pkginstaller` viene intercettato in `SettingPage.OnPressed` e
+   consumato: `PageDefault.OnPress` infatti tratta ogni `<link>` come target di
+   installazione (`SetInstallTarget(id)`). La pagina radice viene aperta con
+   `UIManager.Instance.Push("PkgInstaller/data/pkgpathfinder.xml")`, cosi' lo
+   stack Settings e il tasto indietro restano nativi.
 3. La scansione/browse avviene in C++ nel processo ShellUI su `/user/data`
    (sandbox view di `/data`), con protezione da symlink, nomi non validi e
    limiti dimensionali.
