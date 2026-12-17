@@ -24,6 +24,9 @@ constexpr std::size_t kContentIdSize = 0x30;
 constexpr std::size_t kLanguageSize = 8;
 constexpr std::size_t kScenarioIdSize = 3;
 
+// Sony's installer service reads internal-drive packages through the
+// /user/data view (not the sandboxed /data alias). On 13.60 it also reads the
+// eight qwords following icon_url, so the whole ABI block must be zeroed.
 struct MetaInfo {
   const char* uri;
   const char* ex_uri;
@@ -31,6 +34,7 @@ struct MetaInfo {
   const char* content_id;
   const char* content_name;
   const char* icon_url;
+  std::uint64_t tail[8];
 };
 
 struct AppInstallPkgInfo {
@@ -147,12 +151,12 @@ void note_plugin_instance(MonoObject* plugin) {
            static_cast<void*>(plugin));
 }
 
-bool try_native_plugin_install(const std::string& system_path) {
+bool try_native_plugin_install(const std::string& install_uri) {
   if (!g_set_install_target || !g_plugin_object) {
     PKP_LOGW("installer: native plugin instance unavailable");
     return false;
   }
-  MonoString* arg = mono::new_string(system_path.c_str());
+  MonoString* arg = mono::new_string(install_uri.c_str());
   if (!arg) {
     PKP_LOGE("installer: mono_string_new failed");
     return false;
@@ -163,15 +167,15 @@ bool try_native_plugin_install(const std::string& system_path) {
                             &exception);
   if (exception) {
     PKP_LOGE("installer: SetInstallTarget threw for %s (exc=%p)",
-             system_path.c_str(), static_cast<void*>(exception));
+             install_uri.c_str(), static_cast<void*>(exception));
     return false;
   }
   PKP_LOGI("installer: requested native Package Installer for %s",
-           system_path.c_str());
+           install_uri.c_str());
   return true;
 }
 
-bool raw_appinstutil_install(const std::string& system_path,
+bool raw_appinstutil_install(const std::string& install_uri,
                              const std::string& display_name) {
   const int init_rc = resolve_appinst_api();
   if (init_rc != 0)
@@ -179,21 +183,20 @@ bool raw_appinstutil_install(const std::string& system_path,
 
   AppInstallPkgInfo pkg_info {};
   PlayGoInfo playgo {};
-  MetaInfo meta {
-    system_path.c_str(),
-    "",
-    "",
-    "",
-    display_name.c_str(),
-    "",
-  };
+  MetaInfo meta {};
+  meta.uri = install_uri.c_str();
+  meta.ex_uri = "";
+  meta.playgo_scenario_id = "";
+  meta.content_id = "";
+  meta.content_name = display_name.c_str();
+  meta.icon_url = "";
   const int rc = g_appinst.install_by_package(&meta, &pkg_info, &playgo);
   if (rc != 0) {
     PKP_LOGE("installer: sceAppInstUtilInstallByPackage(%s) failed 0x%x",
-             system_path.c_str(), static_cast<unsigned>(rc));
+             install_uri.c_str(), static_cast<unsigned>(rc));
     return false;
   }
-  PKP_LOGI("installer: AppInstUtil accepted %s", system_path.c_str());
+  PKP_LOGI("installer: AppInstUtil accepted %s", install_uri.c_str());
   return true;
 }
 
@@ -215,15 +218,18 @@ bool request_install(const std::string& system_path,
     return false;
   }
 
-  PKP_LOGI("installer: installing %s (shell view %s, %lld bytes)",
-           system_path.c_str(), shell_path.c_str(),
+  // Both the native Package Installer page (SceShellCore's app installer) and
+  // libSceAppInstUtil expect internal-drive packages in the /user/data view.
+  const std::string install_uri = shell_path;
+  PKP_LOGI("installer: installing %s (install uri %s, %lld bytes)",
+           system_path.c_str(), install_uri.c_str(),
            static_cast<long long>(st.st_size));
 
-  if (try_native_plugin_install(system_path))
+  if (try_native_plugin_install(install_uri))
     return true;
 
   PKP_LOGW("installer: falling back to raw AppInstUtil call");
-  if (raw_appinstutil_install(system_path, display_name)) {
+  if (raw_appinstutil_install(install_uri, display_name)) {
     pkp::notify_toast("PkgPathFinder: installation started (%s)",
                       display_name.c_str());
     return true;

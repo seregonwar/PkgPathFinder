@@ -91,9 +91,13 @@ Da OnionHEN (`pkg_installer.cpp`, `usb_storage.cpp`, commenti `prx.cpp`):
 - `/mnt/usbN` <-> `/usbN` (ShellUI);
 - `/mnt/ext0` <-> `/ext0` (ShellUI).
 
-PkgPathFinder lavora solo sul disco interno: `system_path = /data/<rel>`,
-`shellui_path = /user/data/<rel>`. Il path passato a `SetInstallTarget` /
-`MetaInfo.uri` e' quello di sistema `/data/...`.
+PkgPathFinder lavora solo sul disco interno: `system_path = /data/<rel>` per
+la logica applicativa, `shell_path = /user/data/<rel>` per il filesystem di
+ShellUI. Il path passato a `SetInstallTarget` e a `MetaInfo.uri` e' quello
+`/user/data/...`, perche' il servizio di installazione (in `SceShellCore`) apre
+i PKG interni tramite la vista `/user/data`; `/data` in quel contesto non
+risolve (`sceKernelOpen` -> `0x80020002`). Anche `MetaInfo` va azzerato oltre
+`icon_url` (8 qword), perche' il firmware 13.60 legge quei byte.
 
 ## Kernel
 
