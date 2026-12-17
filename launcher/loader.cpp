@@ -101,9 +101,7 @@ bool valid_ehdr(const Elf64_Ehdr* ehdr, size_t size) {
   if (ehdr->e_ident[0] != 0x7f || ehdr->e_ident[1] != 'E' ||
       ehdr->e_ident[2] != 'L' || ehdr->e_ident[3] != 'F')
     return false;
-  if (ehdr->e_phnum == 0 ||
-      ehdr->e_phoff + static_cast<size_t>(ehdr->e_phnum) * sizeof(Elf64_Phdr) >
-          size)
+  if (ehdr->e_phnum == 0)
     return false;
   return true;
 }
